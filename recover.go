@@ -62,10 +62,15 @@ func recoverReport(p Payload) string {
 		return ""
 	}
 	path := filepath.Join(sessionDir(p.TranscriptPath), "subagents", "agent-"+id+".jsonl")
-	report, err := lastReport(path)
+	report, fuller, err := lastReport(path)
 	report = strings.TrimSpace(report)
 	if err != nil || report == "" {
 		return ""
+	}
+	if fuller != "" {
+		report += "\n\n--- The report above is the subagent's last attempt, and it is shorter than an earlier " +
+			"one. The earlier, fuller attempt follows; where they disagree, the last attempt wins. ---\n\n" +
+			strings.TrimSpace(fuller)
 	}
 	if len(report) > maxRecovered {
 		report = report[:maxRecovered] + "\n[truncated by claude-team-guard]"

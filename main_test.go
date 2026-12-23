@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// Transcript records in the shape Claude Code 2.1.325 writes them.
+// Transcript records in the shape Claude Code 2.1.325 to 2.1.356 writes them.
 
 func toolResult(text string) map[string]any {
 	return map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": []any{
@@ -18,12 +18,27 @@ func toolResult(text string) map[string]any {
 	}}}
 }
 
+// launch adds the structured result Claude Code records beside the text.
+func launch(text string, structured map[string]any) map[string]any {
+	r := toolResult(text)
+	r["toolUseResult"] = structured
+	return r
+}
+
 func bashLaunch(id string) map[string]any {
-	return toolResult("Command running in background with ID: " + id + ". Output is being written to: /tmp/s/tasks/" + id + ".output. You will be notified when it completes")
+	return launch("Command running in background with ID: "+id+". Output is being written to: /tmp/s/tasks/"+id+".output. You will be notified when it completes",
+		map[string]any{"backgroundTaskId": id, "stdout": "", "stderr": ""})
+}
+
+// timedOut is a foreground command that Claude Code moved to the background.
+func timedOut(id string) map[string]any {
+	return launch("partial output\nCommand did not complete within its 600s timeout and was moved to the background (ID: "+id+"). Output is being written to: /tmp/s/tasks/"+id+".output. You will be notified when it completes.",
+		map[string]any{"backgroundTaskId": id, "stdout": "partial output", "timedOutAfterMs": 600000})
 }
 
 func monitorLaunch(id string) map[string]any {
-	return toolResult("Monitor started (task " + id + ", expires in 10m unless the source ends first)")
+	return launch("Monitor started (task "+id+", expires in 10m unless the source ends first)",
+		map[string]any{"taskId": id, "timeoutMs": 600000, "persistent": false})
 }
 
 func notice(id string) map[string]any {
@@ -100,6 +115,49 @@ func TestIdleBlocksOnUnseenBackgroundTask(t *testing.T) {
 	}
 	if strings.Contains(msg, "bdone") {
 		t.Errorf("message lists a task whose notice was delivered:\n%s", msg)
+	}
+}
+
+func TestIdleBlocksOnCommandMovedToBackground(t *testing.T) {
+	moved := timedOut("bslow")
+	early := launch("Command was moved to the background (ID: bearly) after running for 180s. Output is being written to: /tmp/s/tasks/bearly.output.",
+		map[string]any{"backgroundTaskId": "bearly", "timedOutAfterMs": 180000})
+	yielded := launch("Command was moved to the background (ID: bmsg) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: /tmp/s/tasks/bmsg.output.",
+		map[string]any{"backgroundTaskId": "bmsg"})
+	structured := launch("reworded", map[string]any{"backgroundTaskId": "bpath", "backgroundOutputPath": "/tmp/s/tasks/bpath.output"})
+	lead := session(t, "slow", moved, early, yielded, structured, say("Still waiting."))
+	code, _, msg := runHook(t, Env{StateDir: t.TempDir()}, idlePayload(lead, "slow"))
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	for _, want := range []string{"bslow (output: /tmp/s/tasks/bslow.output)", "bearly (output: /tmp/s/tasks/bearly.output)",
+		"bmsg (output: /tmp/s/tasks/bmsg.output)", "bpath (output: /tmp/s/tasks/bpath.output)", "TaskStop"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message lacks %q:\n%s", want, msg)
+		}
+	}
+}
+
+// Launch wording that a command only printed is not a launch.
+func TestIdleIgnoresQuotedLaunches(t *testing.T) {
+	bash := "docs: Command running in background with ID: bfake. Output is being written to: /tmp/bfake.output"
+	mon := "docs: Monitor started (task mfake, expires in 10m)"
+	record := `{"toolUseResult":{"backgroundTaskId":"bfake"}} ` + bash
+	cases := map[string]map[string]any{
+		"printed by a command":   launch(bash+"\n"+mon, map[string]any{"stdout": bash, "stderr": ""}),
+		"printed transcript":     launch(record, map[string]any{"stdout": record}),
+		"no structured result":   toolResult(bash),
+		"string result":          {"type": "user", "toolUseResult": "Error: " + bash, "message": map[string]any{"content": bash}},
+		"message from the lead":  {"type": "user", "message": map[string]any{"role": "user", "content": bash + " " + mon}},
+		"to-do task beside text": launch(mon, map[string]any{"success": true, "taskId": "1"}),
+	}
+	for name, rec := range cases {
+		t.Run(name, func(t *testing.T) {
+			lead := session(t, "tm", rec, say("done"))
+			if code, _, msg := runHook(t, Env{StateDir: t.TempDir()}, idlePayload(lead, "tm")); code != 0 || msg != "" {
+				t.Fatalf("exit = %d, stderr = %q; want 0 and nothing", code, msg)
+			}
+		})
 	}
 }
 
@@ -202,6 +260,60 @@ func TestRecoverReport(t *testing.T) {
 			}
 			if got.HookSpecificOutput.HookEventName != "PostToolUse" || !strings.Contains(got.HookSpecificOutput.AdditionalContext, "PR #12 is open; tests pass.") {
 				t.Fatalf("unexpected output: %s", out)
+			}
+		})
+	}
+}
+
+func TestRecoverKeepsTheFullerAttempt(t *testing.T) {
+	handback := func(m string) map[string]any { return toolUse("SubagentHandback", map[string]any{"message": m}) }
+	user := func(text string, extra map[string]any) map[string]any {
+		r := map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}}
+		for k, v := range extra {
+			r[k] = v
+		}
+		return r
+	}
+	nudge := user("[handback-send-enforce] Your report has not been delivered.", map[string]any{"isMeta": true})
+	summary := user("This session is being continued from a previous conversation", map[string]any{"isCompactSummary": true})
+	reminder := user("<system-reminder>\ntools\n</system-reminder>", map[string]any{"isMeta": true})
+	task := user("[SYSTEM NOTIFICATION - NOT USER INPUT]", map[string]any{"isMeta": true, "origin": map[string]any{"kind": "task-notification"}})
+	coordinator := user("Now do B", map[string]any{"isMeta": true, "origin": map[string]any{"kind": "coordinator"}})
+	unknown := user("Now do B", map[string]any{"isMeta": true, "origin": map[string]any{"kind": "something-new"}})
+	peer := user("Another Claude session sent a message while you were working: now do B", map[string]any{"isMeta": true, "origin": map[string]any{"kind": "peer"}})
+	full := "FULL " + strings.Repeat("detail ", 50)
+	cases := map[string]struct {
+		recs       []map[string]any
+		want, lack string
+	}{
+		"shortened retry":           {[]map[string]any{user("do A", nil), handback(full), nudge, handback("SHORT")}, "FULL", ""},
+		"across a compaction":       {[]map[string]any{handback(full), summary, handback("SHORT")}, "FULL", ""},
+		"across other notices":      {[]map[string]any{handback(full), reminder, task, handback("SHORT")}, "FULL", ""},
+		"follow-up from the caller": {[]map[string]any{handback(full), coordinator, handback("SHORT")}, "SHORT", "FULL"},
+		"follow-up mid-turn": {[]map[string]any{handback(full), {"type": "attachment", "attachment": map[string]any{"type": "queued_command",
+			"prompt": "Now do B", "origin": map[string]any{"kind": "coordinator"}}}, handback("SHORT")}, "SHORT", "FULL"},
+		"unknown origin":            {[]map[string]any{handback(full), unknown, handback("SHORT")}, "SHORT", "FULL"},
+		"unknown meta prompt":       {[]map[string]any{handback(full), user("B", map[string]any{"isMeta": true}), handback("SHORT")}, "SHORT", "FULL"},
+		"last is the fullest":       {[]map[string]any{handback("stub"), nudge, handback("SHORT " + full)}, "SHORT", "stub"},
+		"near-identical retry":      {[]map[string]any{handback(full + "OLDTAIL"), nudge, handback("SHORT " + full)}, "SHORT", "OLDTAIL"},
+		"new message, new report":   {[]map[string]any{handback(full), peer, handback("SHORT")}, "SHORT", "FULL"},
+		"plain prompt, new report":  {[]map[string]any{handback(full), user("do B", nil), handback("SHORT")}, "SHORT", "FULL"},
+		"text blocks count as well": {[]map[string]any{handback(full), {"type": "user", "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": "do B"}}}}, handback("SHORT")}, "SHORT", "FULL"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeJSONL(t, filepath.Join(dir, "sess", "subagents", "agent-ahelper99.jsonl"), c.recs...)
+			_, out, _ := runHook(t, Env{}, map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Agent",
+				"transcript_path": filepath.Join(dir, "sess.jsonl"), "tool_response": lostResult})
+			if !strings.Contains(out, "SHORT") || !strings.Contains(out, c.want) {
+				t.Errorf("lacks SHORT or %q: %s", c.want, out)
+			}
+			if c.lack != "" && strings.Contains(out, c.lack) {
+				t.Errorf("contains %q: %s", c.lack, out)
+			}
+			if i, j := strings.Index(out, "SHORT"), strings.Index(out, "FULL"); c.want == "FULL" && i > j {
+				t.Errorf("the last attempt should come first: %s", out)
 			}
 		})
 	}
