@@ -122,12 +122,16 @@ func TestIdleBlocksOnCommandMovedToBackground(t *testing.T) {
 	moved := timedOut("bslow")
 	early := launch("Command was moved to the background (ID: bearly) after running for 180s. Output is being written to: /tmp/s/tasks/bearly.output.",
 		map[string]any{"backgroundTaskId": "bearly", "timedOutAfterMs": 180000})
-	lead := session(t, "slow", moved, early, say("Still waiting."))
+	yielded := launch("Command was moved to the background (ID: bmsg) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: /tmp/s/tasks/bmsg.output.",
+		map[string]any{"backgroundTaskId": "bmsg"})
+	structured := launch("reworded", map[string]any{"backgroundTaskId": "bpath", "backgroundOutputPath": "/tmp/s/tasks/bpath.output"})
+	lead := session(t, "slow", moved, early, yielded, structured, say("Still waiting."))
 	code, _, msg := runHook(t, Env{StateDir: t.TempDir()}, idlePayload(lead, "slow"))
 	if code != 2 {
 		t.Fatalf("exit = %d, want 2", code)
 	}
-	for _, want := range []string{"bslow (output: /tmp/s/tasks/bslow.output)", "bearly (output: /tmp/s/tasks/bearly.output)", "TaskStop"} {
+	for _, want := range []string{"bslow (output: /tmp/s/tasks/bslow.output)", "bearly (output: /tmp/s/tasks/bearly.output)",
+		"bmsg (output: /tmp/s/tasks/bmsg.output)", "bpath (output: /tmp/s/tasks/bpath.output)", "TaskStop"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message lacks %q:\n%s", want, msg)
 		}
@@ -272,6 +276,10 @@ func TestRecoverKeepsTheFullerAttempt(t *testing.T) {
 	}
 	nudge := user("[handback-send-enforce] Your report has not been delivered.", map[string]any{"isMeta": true})
 	summary := user("This session is being continued from a previous conversation", map[string]any{"isCompactSummary": true})
+	reminder := user("<system-reminder>\ntools\n</system-reminder>", map[string]any{"isMeta": true})
+	task := user("[SYSTEM NOTIFICATION - NOT USER INPUT]", map[string]any{"isMeta": true, "origin": map[string]any{"kind": "task-notification"}})
+	coordinator := user("Now do B", map[string]any{"isMeta": true, "origin": map[string]any{"kind": "coordinator"}})
+	unknown := user("Now do B", map[string]any{"isMeta": true, "origin": map[string]any{"kind": "something-new"}})
 	peer := user("Another Claude session sent a message while you were working: now do B", map[string]any{"isMeta": true, "origin": map[string]any{"kind": "peer"}})
 	full := "FULL " + strings.Repeat("detail ", 50)
 	cases := map[string]struct {
@@ -280,6 +288,12 @@ func TestRecoverKeepsTheFullerAttempt(t *testing.T) {
 	}{
 		"shortened retry":           {[]map[string]any{user("do A", nil), handback(full), nudge, handback("SHORT")}, "FULL", ""},
 		"across a compaction":       {[]map[string]any{handback(full), summary, handback("SHORT")}, "FULL", ""},
+		"across other notices":      {[]map[string]any{handback(full), reminder, task, handback("SHORT")}, "FULL", ""},
+		"follow-up from the caller": {[]map[string]any{handback(full), coordinator, handback("SHORT")}, "SHORT", "FULL"},
+		"follow-up mid-turn": {[]map[string]any{handback(full), {"type": "attachment", "attachment": map[string]any{"type": "queued_command",
+			"prompt": "Now do B", "origin": map[string]any{"kind": "coordinator"}}}, handback("SHORT")}, "SHORT", "FULL"},
+		"unknown origin":            {[]map[string]any{handback(full), unknown, handback("SHORT")}, "SHORT", "FULL"},
+		"unknown meta prompt":       {[]map[string]any{handback(full), user("B", map[string]any{"isMeta": true}), handback("SHORT")}, "SHORT", "FULL"},
 		"last is the fullest":       {[]map[string]any{handback("stub"), nudge, handback("SHORT " + full)}, "SHORT", "stub"},
 		"near-identical retry":      {[]map[string]any{handback(full + "OLDTAIL"), nudge, handback("SHORT " + full)}, "SHORT", "OLDTAIL"},
 		"new message, new report":   {[]map[string]any{handback(full), peer, handback("SHORT")}, "SHORT", "FULL"},
