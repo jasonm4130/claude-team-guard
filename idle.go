@@ -115,7 +115,7 @@ func idleMessage(tasks []Task) string {
 		"finish, whatever the tool result said (Claude Code bug #77300). If you go idle now you " +
 		"stall until someone messages you.\n" +
 		"Wait in the foreground instead: a Bash call with timeout 600000 running a loop that ends by " +
-		"itself within 9 minutes, such as `for i in $(seq 36); do <finished?> && break; sleep 15; done`, " +
+		"itself within 9 minutes, such as `for i in $(seq 30); do <finished?> && break; sleep 15; done`, " +
 		"repeated as needed, then carry on. A call that hits its timeout is moved to the background " +
 		"and becomes another task like these, so don't use an unbounded `--watch` or `until` loop.\n" +
 		"If the wait will run past about 30 minutes, SendMessage team-lead with exactly what you " +
