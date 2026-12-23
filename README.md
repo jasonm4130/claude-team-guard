@@ -22,6 +22,7 @@ Upstream: [anthropics/claude-code#77300](https://github.com/anthropics/claude-co
 ```
 Don't go idle yet: these background tasks of yours haven't reported back:
 - bwait (output: /tmp/…/tasks/bwait.output)
+If you no longer need one, stop it with TaskStop …
 You are a teammate, and an idle teammate is NOT woken when its background tasks finish …
 Wait in the foreground instead: a Bash call with timeout 600000 that blocks until the work is done …
 If the wait will run past about 30 minutes, SendMessage team-lead … then stop.
@@ -37,7 +38,7 @@ When a teammate spawns a subagent with the Agent tool, the subagent's `SubagentH
 
 Upstream: [anthropics/claude-code#96225](https://github.com/anthropics/claude-code/issues/96225) (#99651 was closed as its duplicate)
 
-**What the hook does:** on `PostToolUse` for `Agent` or `SendMessage`, when the result says the report was lost, the hook reads the report from the helper's own transcript. It uses the last `SubagentHandback` message, or else the last text reply. It hands that report to the teammate as `additionalContext`.
+**What the hook does:** on `PostToolUse` for `Agent` or `SendMessage`, when the result says the report was lost, the hook reads the report from the helper's own transcript. It uses the last `SubagentHandback` message, or else the last text reply. Claude Code makes a refused helper retry, and helpers often send less each time, so when the last attempt is under 80% of the length of an earlier one for the same request, the longest one is added after it. The hook hands that report to the teammate as `additionalContext`.
 
 ### 3. A teammate only reads the lead's messages between turns
 
@@ -101,7 +102,7 @@ echo '{"hook_event_name":"TeammateIdle"}' | claude-team-guard; echo "exit $?"   
 
 - **One binary for every event.** It dispatches on `hook_event_name` and ignores any event it doesn't handle.
 - **It finds the transcripts by itself.** Teammates and their helpers write to `<session>/subagents/agent-*.jsonl` beside the lead's transcript. The hook locates the right file from `transcript_path`, using `agent_id` or `teammate_name` when it needs to.
-- **Pending tasks are matched on the text Claude Code writes.** A task counts as launched when its tool result says `Command running in background with ID: …` or `Monitor started (task …`. It counts as seen once a `<task-id>` completion notice arrives, or once the teammate itself stops it with `TaskStop` or `KillShell`.
+- **Pending tasks come from Claude Code's structured tool results.** A task counts as launched when a tool result's `toolUseResult` holds a `backgroundTaskId` (a Bash command started in the background, or moved there when it hit its timeout) or a Monitor's `taskId`. Launch wording that a command only printed, such as docs or a test fixture, doesn't count. It counts as seen once a `<task-id>` completion notice arrives, or once the teammate itself stops it with `TaskStop` or `KillShell`.
 - **It defers to the lead.** Before blocking, it reads `<config>/teams/<team>/inboxes/<teammate>.json`. The team comes from the payload's `team_name`. Failing that, the hook reads it from the teammate's spawn result in the lead's transcript and caches it, because a resumed session keeps its original team. The last resort is `session-<first 8 of the session id>`. Names are sanitised the way Claude Code does it. If any message in the inbox is unread, the hook lets the teammate idle so the message is delivered. Claude Code empties that file on delivery (checked on 2.1.330).
 - **It never waits.** The hook returns immediately, and the teammate does the waiting with a foreground call.
 - **It fails open.** A parse error, a missing file or a panic exits 0 with no output. A bug here leaves Claude Code behaving as it would without the hook.
@@ -110,7 +111,7 @@ echo '{"hook_event_name":"TeammateIdle"}' | claude-team-guard; echo "exit $?"   
 
 ## Limitations
 
-- It depends on Claude Code's transcript wording, checked against 2.1.325. If a release changes that wording, the hook stops matching and falls back to doing nothing. It won't misfire.
+- It depends on Claude Code's transcript format, checked against 2.1.356. If a release changes that format, the hook stops matching and falls back to doing nothing. It won't misfire.
 - It only tracks background Bash and Monitor tasks. Agent calls made by a teammate already run in the foreground.
 - It was tested with in-process teammates (`teammateMode: "in-process"`) on macOS. It should work on Linux. Windows is untested.
 

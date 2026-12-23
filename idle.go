@@ -109,12 +109,16 @@ func idleMessage(tasks []Task) string {
 			fmt.Fprintf(&b, "- %s\n", t.ID)
 		}
 	}
+	b.WriteString("If you no longer need one, stop it with TaskStop (if that tool isn't loaded, ToolSearch " +
+		"\"select:TaskStop\" loads it).\n")
 	b.WriteString("You are a teammate, and an idle teammate is NOT woken when its background tasks " +
 		"finish, whatever the tool result said (Claude Code bug #77300). If you go idle now you " +
 		"stall until someone messages you.\n" +
 		"Wait in the foreground instead: a Bash call with timeout 600000 that blocks until the work " +
 		"is done (`gh pr checks N --watch`, `gh run watch ID --exit-status`, or an " +
-		"`until ...; do sleep 15; done` loop), repeated as needed, then carry on.\n" +
+		"`until ...; do sleep 15; done` loop), repeated as needed, then carry on. A call that hits its timeout is moved to the " +
+		"background and becomes another task like these, so end a longer wait yourself after about " +
+		"9 minutes and start it again.\n" +
 		"If the wait will run past about 30 minutes, SendMessage team-lead with exactly what you " +
 		"are waiting on and ask it to message you when it's done, then stop.\n")
 	return b.String()

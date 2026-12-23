@@ -7,7 +7,7 @@ A Claude Code hook for agent teams: one Go binary that reads a hook payload on s
 - **Go standard library only.** No modules in `go.mod` beyond the language version.
 - **Fail open.** Every error path exits 0 with nothing on stdout or stderr. Only a confirmed pending task may exit 2, and only through the loop guard (`maxBlocks`).
 - **Never sleep or wait in the hook.** It runs inline in the teammate's turn.
-- **Match Claude Code's real transcript text.** Launch and notice markers are copied from real 2.1.325 transcripts. When changing one, check it against a real `~/.claude/projects/*/*/subagents/agent-*.jsonl` and say which version in the PR. Test fixtures are synthetic. Never commit real transcript content, which holds private data.
+- **Match Claude Code's real transcripts.** Take launches only from the structured `toolUseResult`, never from the text beside it, which any command can print. Field names and notice markers are copied from real transcripts, 2.1.325 to 2.1.356. When changing one, check it against a real `~/.claude/projects/*/*/subagents/agent-*.jsonl` and say which version in the PR. Test fixtures are synthetic. Never commit real transcript content, which holds private data.
 - **Lines can be megabytes.** Read transcripts with `eachLine`, never `bufio.Scanner` with its default limit.
 - **State files** live under `os.UserCacheDir()/claude-team-guard`, written atomically. Losing one must be harmless.
 
